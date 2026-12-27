@@ -31,6 +31,8 @@ import {
   SlidersHorizontal,
   AlarmClock,
   RotateCcw,
+  Plug,
+  ExternalLink,
 } from "lucide-react";
 import {
   blank,
@@ -49,11 +51,13 @@ import {
 } from "../lib/planner";
 import Scenery from "./scenery";
 import { Brand } from "./login";
+import Connections, { sourceNames } from "./connections";
 type Props = {
   tasks: Task[];
   prefs: Settings;
   user: { id: string; email: string };
   send: (c: Command) => Promise<boolean>;
+  reload: () => Promise<void>;
   pending: boolean;
   error: boolean;
   demo: boolean;
@@ -77,12 +81,14 @@ type Popup =
   | "actions"
   | "filter"
   | "commands"
+  | "connections"
   | "";
 export default function Workspace({
   tasks,
   prefs: p,
   user,
   send,
+  reload,
   pending,
   error,
   demo,
@@ -92,7 +98,10 @@ export default function Workspace({
   const [term, typeCommand] = useState("");
   const [query, search] = useState("");
   const [now, tick] = useState(() => Date.now());
-  const [modal, show] = useState<Popup>("");
+  const [notice] = useState(
+    () => new URLSearchParams(location.search).get("connections") || "",
+  );
+  const [modal, show] = useState<Popup>(notice && !demo ? "connections" : "");
   const [mobile, drawer] = useState(false);
   const [collapsed, collapse] = useState(false);
   const [finished, expand] = useState(false);
@@ -133,6 +142,12 @@ export default function Workspace({
     snooze: tr("Snooze", "Mettre en pause"),
     actions: tr("Task actions", "Actions"),
     filter: tr("Sort and filter", "Trier et filtrer"),
+    connections: tr("Connections", "Connexions"),
+  };
+  const reasons = {
+    mention: tr("Mentioned", "Mention"),
+    assignment: tr("Assigned", "Assignation"),
+    review: tr("Review requested", "Relecture demandée"),
   };
   const today = day(p.zone, now);
   const fmt = (
@@ -154,7 +169,14 @@ export default function Workspace({
   const matches = (typeofView: Screen) =>
     rows.filter((t) =>
       typeofView === "search"
-        ? (t.title + " " + t.notes)
+        ? [
+            t.title,
+            t.notes,
+            t.origin?.place,
+            t.origin?.actor,
+            t.origin?.summary,
+          ]
+            .join(" ")
             .toLocaleLowerCase()
             .includes(query.trim().toLocaleLowerCase())
         : t.view === typeofView ||
@@ -246,6 +268,9 @@ export default function Workspace({
     save({ ...t, rank });
   }
   useEffect(() => {
+    if (notice) history.replaceState(null, "", "/");
+  }, [notice]);
+  useEffect(() => {
     const id = setInterval(() => tick(Date.now()), 15000);
     const resume = () => tick(Date.now());
     window.addEventListener("focus", resume);
@@ -308,7 +333,7 @@ export default function Workspace({
       if (k === "s" && !current.completed) open("snooze", current);
       if (
         e.target instanceof HTMLElement &&
-        e.target.closest("button") &&
+        e.target.closest("button, a") &&
         !focus
       )
         return;
@@ -383,7 +408,31 @@ export default function Workspace({
         </button>
         <button className="content" onClick={() => open("edit", t)}>
           <strong>{t.title}</strong>
+          {t.origin?.summary && (
+            <span className="context">{t.origin.summary}</span>
+          )}
           <span className="meta">
+            {t.source && t.origin && (
+              <>
+                <span className="badge origin">
+                  {sourceNames[t.source]} · {t.origin.place}
+                </span>
+                <span
+                  title={new Date(t.origin.taggedAt).toLocaleString(p.lang)}
+                >
+                  {reasons[t.origin.reason]}
+                  {t.origin.actor &&
+                    " " + tr("by", "par") + " " + t.origin.actor}
+                </span>
+                <span>
+                  {t.origin.closed
+                    ? tr("Closed at source", "Fermée à la source") +
+                      " · " +
+                      t.origin.status
+                    : t.origin.status}
+                </span>
+              </>
+            )}
             {t.tag && (
               <span className={"badge " + t.tag}>
                 <i />
@@ -415,6 +464,23 @@ export default function Workspace({
             )}
           </span>
         </button>
+        {t.source && t.origin && (
+          <a
+            className="icon"
+            href={t.origin.url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={
+              tr("Open in", "Ouvrir dans") +
+              " " +
+              sourceNames[t.source] +
+              " " +
+              t.title
+            }
+          >
+            <ExternalLink size={17} />
+          </a>
+        )}
         <button
           className={"icon flag " + t.priority}
           title={names[t.priority]}
@@ -446,6 +512,9 @@ export default function Workspace({
         show("");
       },
     })),
+    ...(demo
+      ? []
+      : [{ label: actions.connections, run: () => open("connections") }]),
     { label: actions.settings, run: () => open("settings") },
     { label: actions.keys, run: () => open("keys") },
     ...tasks.map((t) => ({ label: t.title, run: () => open("edit", t) })),
@@ -544,6 +613,12 @@ export default function Workspace({
         </nav>
         <div className="grow" />
         <nav>
+          {!demo && (
+            <button onClick={() => open("connections")}>
+              <Plug />
+              {actions.connections}
+            </button>
+          )}
           <button onClick={() => open("settings")}>
             <Gear />
             {actions.settings}
@@ -1068,6 +1143,15 @@ export default function Workspace({
                   <button className="primary">{saveText}</button>
                 </div>
               </form>
+            )}
+            {modal === "connections" && (
+              <Connections
+                owner={user.id}
+                notice={notice}
+                tr={tr}
+                time={localTime}
+                onSynced={reload}
+              />
             )}
             {modal === "commands" && (
               <form

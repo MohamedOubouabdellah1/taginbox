@@ -1,6 +1,6 @@
-# TagInbox · Milestone A
+# TagInbox
 
-A bilingual personal planner built with the Next.js App Router, strict TypeScript, Tailwind, Radix Dialog and Supabase. Manual tasks are available now. GitHub **sign-in** is separate from GitHub capture. No repository permissions, ClickUp credentials, AI keys, scheduled workers or digest configuration are needed for this milestone.
+A bilingual personal planner built with the Next.js App Router, strict TypeScript, Tailwind, Radix Dialog and Supabase. It turns GitHub and ClickUp tags into tasks, next to the ones you add yourself. GitHub **sign-in** is separate from the GitHub **connection** that reads tags. The connections are optional: without their settings, the app is a manual planner.
 
 ## Local preview
 
@@ -32,6 +32,36 @@ Open [the preview](http://127.0.0.1:3000). It works only on localhost or 127.0.0
 
 Sign-in works only on the production address, not on preview deployments. Vercel's [Hobby plan](https://vercel.com/docs/plans/hobby) is free; check its [fair use terms](https://vercel.com/docs/limits/fair-use-guidelines) before any commercial use.
 
+## Connect GitHub and ClickUp
+
+Replace `YOUR-HOST` with the production hostname.
+
+1. Run [the second migration](supabase/migrations/0002_connections.sql) in the Supabase SQL Editor, after the first.
+2. Add these server variables, for Production only: `SUPABASE_SECRET_KEY` (Supabase, API Keys, Secret key), `TOKEN_ENCRYPTION_KEY` (`openssl rand -base64 32`) and `CRON_SECRET` (`openssl rand -hex 32`). Never prefix them with `NEXT_PUBLIC_`.
+3. **GitHub App (recommended, read-only).** [Register one](https://github.com/settings/apps/new) with callback `https://YOUR-HOST/api/connect/github/callback`, setup URL `https://YOUR-HOST/?connections=open`, webhook `https://YOUR-HOST/api/webhooks/github` and a webhook secret. Permissions: Issues and Pull requests, read-only. Events: Issues, Issue comment, Pull request, Pull request review, Pull request review comment. Make it public so that owners of other accounts can install it. Set `GITHUB_APP_SLUG` (the name in its URL), `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `GITHUB_WEBHOOK_SECRET`. The app sees only repositories whose owner installed it.
+   - **Without the owner's installation:** register a classic [OAuth App](https://github.com/settings/applications/new) with the same callback instead, and leave `GITHUB_APP_SLUG` and `GITHUB_WEBHOOK_SECRET` empty. GitHub has no read-only scope for private repositories, so its `repo` scope also permits writing, though TagInbox only reads. There are no webhooks: tags arrive with the next sync.
+4. **ClickUp.** As a workspace owner or admin, [create an app](https://app.clickup.com/settings/apps) with redirect URL `https://YOUR-HOST/api/connect/clickup/callback`. Set `CLICKUP_CLIENT_ID` and `CLICKUP_CLIENT_SECRET`. ClickUp has no read-only access; TagInbox writes only its own webhooks, which it creates by itself.
+5. Redeploy, open **Connections** in the sidebar and connect.
+
+Webhooks deliver tags within seconds. A sync also runs every minute while the app is open, and once a day from Vercel. To catch up more often, enable `pg_cron` and `pg_net` in Supabase, then run:
+
+```sql
+select cron.schedule('taginbox-sync', '*/5 * * * *', $$
+ select net.http_get(
+  url := 'https://YOUR-HOST/api/cron',
+  headers := '{"Authorization":"Bearer YOUR_CRON_SECRET"}'::jsonb,
+  timeout_milliseconds := 60000)
+$$);
+```
+
+Behaviour and limits:
+
+- One task per issue or ClickUp task. A new tag updates it, and reopens it if it was done. A deleted task returns only with a new tag. Your own tags are ignored.
+- Your title, due date and priority edits last until that field changes at the source. Placement is always yours.
+- The first connection imports 14 days. ClickUp allows about 100 requests a minute, so each sync reads at most 60 ClickUp tasks and a busy workspace imports over several syncs.
+- GitHub team mentions are not detected. A ClickUp assignment found by the catch-up, not the webhook, does not say who made it.
+- Tokens are encrypted with AES-256-GCM in a table that browsers cannot read. Every item is read with the user's own token, so a tag never reveals something its owner cannot open. Disconnecting deletes the token and webhooks and keeps the tasks.
+
 ## Alternative: Netlify
 
 [Netlify explicitly permits commercial projects on Free](https://www.netlify.com/blog/introducing-netlify-free-plan/). Its [Next.js adapter](https://docs.netlify.com/build/frameworks/framework-setup-guides/nextjs/overview/) supports App Router. Use the project directory as the site root, Node 22, Next.js framework detection and `npm run build`. Keep the default adapter and publish directory. Configure the four environment settings for the production runtime and build. Do not use static export. Register the final HTTPS hostname in Supabase before testing. Keep company code and work data private and obtain approval for hosting and processing first.
@@ -60,4 +90,4 @@ npm run e2e
 
 Alternatively set `CHROME_BIN` to an installed Chrome executable instead of downloading Chromium. Playwright uses loopback ports 3407–3409 and a temporary browser profile. It tests both the local preview and server routes with simulated Supabase responses. PostgreSQL tests run the actual migration in PGlite with simulated Supabase roles and auth.uid(). These are separate tests. They do not certify live SMTP, GitHub authorization, hosted PostgREST or hosting limits.
 
-Supabase Auth manages GitHub authorization. The application exchanges the PKCE code on the server and discards provider credentials. Only the verifier and Supabase application session tokens use HttpOnly cookies. The data API uses the signed-in user's access token, checks request origin and owner on writes, and relies on PostgreSQL RLS. Profiles and todos are removed when the auth user is deleted. Self-service account deletion, connector lifecycle, abuse hardening and production monitoring are future work.
+Supabase Auth manages GitHub authorization. The application exchanges the PKCE code on the server and discards provider credentials. Only the verifier and Supabase application session tokens use HttpOnly cookies. The data API uses the signed-in user's access token, checks request origin and owner on writes, and relies on PostgreSQL RLS. Profiles and todos are removed when the auth user is deleted. Self-service account deletion, abuse hardening and production monitoring are future work.

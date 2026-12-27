@@ -44,9 +44,27 @@ export const item = z.object({
   completed: z.iso.datetime({ offset: true }).nullable(),
   version: z.int().nonnegative(),
 });
-export type Task = z.infer<typeof item>;
+/** What the source last said, and the latest tag. Written only by the sync. */
+export const provenance = z.object({
+  title: z.string(),
+  priority: z.enum(priorities),
+  due: z.iso.date().nullable(),
+  place: z.string(),
+  status: z.string(),
+  closed: z.boolean(),
+  reason: z.enum(["mention", "assignment", "review"]),
+  actor: z.string().nullable(),
+  url: z.string().startsWith("https://"),
+  summary: z.string(),
+  taggedAt: z.iso.datetime({ offset: true }),
+});
+export const stored = item.extend({
+  source: z.enum(["github", "clickup"]).nullable().default(null),
+  origin: provenance.nullable().default(null).catch(null),
+});
+export type Task = z.infer<typeof stored>;
 export const snapshot = z.object({
-  tasks: z.array(item),
+  tasks: z.array(stored),
   prefs: settings.nullable(),
 });
 export const command = z.discriminatedUnion("op", [
@@ -117,14 +135,23 @@ export function blank(p: Settings, rank: number): Task {
     wake: null,
     completed: null,
     version: 0,
+    source: null,
+    origin: null,
   };
 }
 export function apply(tasks: Task[], c: Command) {
   if (c.op === "delete") return tasks.filter((t) => t.id !== c.id);
-  if (c.op === "save")
+  if (c.op === "save") {
+    const known = tasks.find((t) => t.id === c.task.id);
     return [
       ...tasks.filter((t) => t.id !== c.task.id),
-      { ...c.task, version: c.task.version + 1 },
+      {
+        source: known?.source ?? null,
+        origin: known?.origin ?? null,
+        ...c.task,
+        version: c.task.version + 1,
+      },
     ];
+  }
   return tasks;
 }
