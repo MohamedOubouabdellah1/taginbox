@@ -470,6 +470,53 @@ h2 {
   width: 6px;
   height: 6px;
 }
+.meta .origin {
+  --dot: #7b7f95;
+  --ink: var(--text);
+}
+.context {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 13px;
+  margin-top: 3px;
+}
+.links {
+  display: grid;
+  gap: 14px;
+}
+.links section > form {
+  flex-basis: 100%;
+  gap: 10px;
+}
+.links section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 13px;
+}
+.links section > div {
+  flex: 1;
+  min-width: 0;
+}
+.links small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.links a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent);
+  font-size: 13px;
+}
 .urgent,
 .overdue,
 .danger {

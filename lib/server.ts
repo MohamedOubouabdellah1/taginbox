@@ -10,6 +10,13 @@ export const configured = !!(
 );
 export const failure = (status = 503) =>
   Response.json({ error: true }, { status });
+/** Bypasses row-level security: every query must name the user or the connection. */
+export const admin = () =>
+  createClient(
+    z.url().parse(process.env.SUPABASE_URL),
+    z.string().min(1).parse(process.env.SUPABASE_SECRET_KEY),
+    { auth: { persistSession: false, autoRefreshToken: false } },
+  );
 export async function client() {
   const jar = await cookies();
   const opts = {

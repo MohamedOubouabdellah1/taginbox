@@ -36,6 +36,7 @@ export default function Planner({
   const [error, fail] = useState(false);
   const [saved, time] = useState(0);
   const busy = useRef(false);
+  const sends = useRef(0);
   const [pending, wait] = useState(false);
   useEffect(() => {
     async function load() {
@@ -76,6 +77,37 @@ export default function Planner({
     }
     load().catch(() => set("error"));
   }, [configured, demo]);
+  const owner = demo ? undefined : model?.user.id;
+  async function reload() {
+    const seen = sends.current;
+    const res = await fetch("/api/planner", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = remote.parse(await res.json());
+    // An edit made while this was loading is newer than what it returned.
+    if (busy.current || seen !== sends.current) return;
+    update((m) =>
+      m && m.user.id === data.user.id
+        ? { ...m, tasks: data.tasks, prefs: data.prefs || m.prefs }
+        : m,
+    );
+    time(Date.now());
+  }
+  useEffect(() => {
+    if (!owner) return;
+    async function pull() {
+      if (document.hidden) return;
+      await fetch("/api/connections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-owner": owner! },
+        body: JSON.stringify({ op: "sync" }),
+      });
+      await reload();
+    }
+    const attempt = () => void pull().catch(() => {});
+    attempt();
+    const id = setInterval(attempt, 60000);
+    return () => clearInterval(id);
+  }, [owner]);
   const lang = model?.prefs.lang ?? (fr ? "fr" : "en");
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -95,6 +127,7 @@ export default function Planner({
     if (busy.current || !model) return false;
     c = command.parse(c);
     busy.current = true;
+    sends.current++;
     wait(true);
     fail(false);
     const next = {
@@ -163,6 +196,7 @@ export default function Planner({
     <Workspace
       {...model}
       send={send}
+      reload={reload}
       demo={demo}
       pending={pending}
       error={error}
