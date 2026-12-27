@@ -262,6 +262,8 @@ export const github: Connector = {
     }
   },
   async revoke(access) {
+    // Only its owner can delete a personal token, on GitHub.
+    if (/^(ghp_|github_pat_)/.test(access)) return;
     const id = process.env.GITHUB_CLIENT_ID;
     await request(`${api}/applications/${id}/token`, {
       method: "DELETE",

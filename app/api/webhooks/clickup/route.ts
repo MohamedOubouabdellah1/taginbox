@@ -6,7 +6,7 @@ import { assignments } from "../../../../lib/connectors/clickup";
 import { available, receive, type Connection } from "../../../../lib/sync";
 export const maxDuration = 60;
 export async function POST(req: Request) {
-  if (!available("clickup")) return failure();
+  if (!available()) return failure();
   try {
     const id = z.uuid().parse(new URL(req.url).searchParams.get("c"));
     const raw = await req.text();

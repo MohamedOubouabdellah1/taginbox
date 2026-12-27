@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
+import { after } from "next/server";
 import { z } from "zod";
 import {
   admin,
@@ -9,9 +10,10 @@ import {
   origin,
 } from "../../../lib/server";
 import { unseal } from "../../../lib/secrets";
-import { sources, type Token } from "../../../lib/connectors/types";
+import { ApiError, sources, type Token } from "../../../lib/connectors/types";
 import {
   available,
+  connect,
   connectors,
   sync,
   type Connection,
@@ -20,6 +22,15 @@ export const maxDuration = 300;
 const source = z.enum(sources);
 const action = z.discriminatedUnion("op", [
   z.object({ op: z.literal("connect"), source }),
+  z.object({
+    op: z.literal("token"),
+    source,
+    token: z
+      .string()
+      .trim()
+      .max(400)
+      .regex(/^(pk_|ghp_|github_pat_)\w+$/),
+  }),
   z.object({ op: z.literal("disconnect"), source }),
   z.object({ op: z.literal("sync") }),
 ]);
@@ -28,8 +39,7 @@ export async function GET() {
     if (!configured) return failure(401);
     const user = await (await client()).restore();
     if (!user) return failure(401);
-    const ready = sources.filter(available);
-    const { data, error } = ready.length
+    const { data, error } = available()
       ? await admin()
           .from("connections")
           .select("source,login,status,synced_at,syncing_at")
@@ -43,7 +53,8 @@ export async function GET() {
           const row = data.find((d) => d.source === s);
           return {
             source: s,
-            available: ready.includes(s),
+            available: available(),
+            oauth: connectors[s].configured(),
             login: row?.login ?? null,
             expired: row?.status === "expired",
             syncing: !!row?.syncing_at,
@@ -69,7 +80,8 @@ export async function POST(req: Request) {
     if (!user || req.headers.get("x-owner") !== user.id) return failure(401);
     const a = parsed.data;
     if (a.op === "connect") {
-      if (!available(a.source)) return failure(400);
+      if (!available() || !connectors[a.source].configured())
+        return failure(400);
       const state = user.id + "." + randomBytes(24).toString("base64url");
       (await cookies()).set("ti-o", state, {
         httpOnly: true,
@@ -85,7 +97,18 @@ export async function POST(req: Request) {
         ),
       });
     }
-    if (!sources.some(available)) return Response.json({ ok: true });
+    if (!available()) return Response.json({ ok: true });
+    if (a.op === "token") {
+      if (a.token.startsWith("pk_") !== (a.source === "clickup"))
+        return failure(400);
+      try {
+        const id = await connect(user.id, a.source, { access: a.token });
+        after(() => sync(id));
+        return Response.json({ ok: true });
+      } catch (e) {
+        return failure(e instanceof ApiError && e.status === 401 ? 400 : 503);
+      }
+    }
     if (a.op === "sync") {
       const { data, error } = await admin()
         .from("connections")
@@ -96,9 +119,7 @@ export async function POST(req: Request) {
           `synced_at.is.null,synced_at.lt."${new Date(Date.now() - 50000).toISOString()}"`,
         );
       if (error) return failure();
-      const results = await Promise.all(
-        data.filter((c) => available(c.source)).map((c) => sync(c.id)),
-      );
+      const results = await Promise.all(data.map((c) => sync(c.id)));
       return Response.json({ ok: true, changed: results.some(Boolean) });
     }
     const { data } = await admin()

@@ -16,7 +16,7 @@ export async function POST(req: Request) {
     )
   )
     return failure(401);
-  if (!available("github")) return failure();
+  if (!available()) return failure();
   try {
     const p = JSON.parse(raw);
     const subject = p.issue ?? p.pull_request;

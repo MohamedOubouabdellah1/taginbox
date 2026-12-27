@@ -488,8 +488,13 @@ h2 {
   display: grid;
   gap: 14px;
 }
+.links section > form {
+  flex-basis: 100%;
+  gap: 10px;
+}
 .links section {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 9px;
   border: 1px solid var(--line);

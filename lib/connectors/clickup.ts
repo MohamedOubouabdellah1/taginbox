@@ -34,11 +34,14 @@ type Task = {
   creator?: User;
   assignees?: User[];
 };
+/** ClickUp takes personal tokens bare, and OAuth tokens as Bearer. */
+export const authorization = (access: string) =>
+  access.startsWith("pk_") ? access : "Bearer " + access;
 const call = (access: string, path: string, init: RequestInit = {}) =>
   request(api + path, {
     ...init,
     headers: {
-      Authorization: "Bearer " + access,
+      Authorization: authorization(access),
       "Content-Type": "application/json",
     },
   });

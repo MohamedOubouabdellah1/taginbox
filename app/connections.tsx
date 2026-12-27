@@ -6,6 +6,7 @@ const reply = z.object({
     z.object({
       source: z.enum(["github", "clickup"]),
       available: z.boolean(),
+      oauth: z.boolean(),
       login: z.string().nullable(),
       expired: z.boolean(),
       syncing: z.boolean(),
@@ -15,6 +16,11 @@ const reply = z.object({
   install: z.string().startsWith("https://github.com/").nullable(),
 });
 export const sourceNames = { github: "GitHub", clickup: "ClickUp" };
+const tokenPages = {
+  github:
+    "https://github.com/settings/tokens/new?scopes=repo&description=TagInbox",
+  clickup: "https://app.clickup.com/settings/apps",
+};
 export default function Connections({
   owner,
   notice,
@@ -112,7 +118,7 @@ export default function Connections({
                             ))}
             </small>
           </div>
-          {s.available && (!s.login || s.expired) && (
+          {s.available && s.oauth && (!s.login || s.expired) && (
             <button
               className="primary"
               disabled={busy}
@@ -138,6 +144,42 @@ export default function Connections({
                 : tr("Disconnect", "Déconnecter")}
             </button>
           )}
+          {s.available && (!s.login || s.expired) && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const form = e.currentTarget;
+                const token = String(new FormData(form).get("token")).trim();
+                form.reset();
+                act({ op: "token", source: s.source, token });
+              }}
+            >
+              <label>
+                {tr("Personal token", "Jeton personnel")}
+                <input
+                  type="password"
+                  name="token"
+                  required
+                  autoComplete="off"
+                  placeholder={s.source === "clickup" ? "pk_…" : "ghp_…"}
+                />
+              </label>
+              <a href={tokenPages[s.source]} target="_blank" rel="noreferrer">
+                <ExternalLink size={15} />
+                {tr("Create a token on ", "Créer un jeton sur ") +
+                  sourceNames[s.source]}
+              </a>
+              <small>
+                {tr(
+                  "It gives the same access as your account, is stored encrypted and is only used to read your tags. After disconnecting, delete it there too.",
+                  "Il donne le même accès que votre compte, est stocké chiffré et sert uniquement à lire vos mentions. Après déconnexion, supprimez-le aussi là-bas.",
+                )}
+              </small>
+              <button className="primary" disabled={busy}>
+                {tr("Connect with token", "Connecter avec le jeton")}
+              </button>
+            </form>
+          )}
         </section>
       ))}
       {data?.install &&
@@ -153,8 +195,8 @@ export default function Connections({
       {state === "error" && (
         <p className="danger" role="alert">
           {tr(
-            "Something went wrong. Try again.",
-            "Une erreur est survenue. Réessayez.",
+            "That did not work. Check the token and try again.",
+            "Échec. Vérifiez le jeton et réessayez.",
           )}
         </p>
       )}

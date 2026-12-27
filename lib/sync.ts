@@ -26,9 +26,41 @@ export type Connection = {
   created_at: string;
   cursor: string | null;
 };
-export const available = (source: Source) =>
-  !!(process.env.SUPABASE_SECRET_KEY && process.env.TOKEN_ENCRYPTION_KEY) &&
-  connectors[source].configured();
+/** Personal tokens need no registered app, so storing tokens safely is the only requirement. */
+export const available = () =>
+  !!(process.env.SUPABASE_SECRET_KEY && process.env.TOKEN_ENCRYPTION_KEY);
+/** Stores a verified token and returns the connection's id. Throws when the source refuses it. */
+export async function connect(userId: string, source: Source, token: Token) {
+  const account = await connectors[source].account(token.access);
+  const db = () => admin().from("connections");
+  const { data: old, error } = await db()
+    .select("id,account_id")
+    .eq("user_id", userId)
+    .eq("source", source)
+    .maybeSingle();
+  if (error) throw error;
+  const fields = {
+    account_id: account.id,
+    login: account.login,
+    token: seal(JSON.stringify(token)),
+    status: "active",
+  };
+  if (old && old.account_id === account.id) {
+    const { error } = await db().update(fields).eq("id", old.id);
+    if (error) throw error;
+    return old.id as string;
+  }
+  if (old) {
+    const { error } = await db().delete().eq("id", old.id);
+    if (error) throw error;
+  }
+  const { data, error: refused } = await db()
+    .insert({ ...fields, user_id: userId, source })
+    .select("id")
+    .single();
+  if (refused) throw refused;
+  return data.id as string;
+}
 async function access(c: Connection) {
   const token: Token = JSON.parse(unseal(c.token));
   const connector = connectors[c.source];

@@ -9,8 +9,7 @@ export async function GET(req: Request) {
     !same(req.headers.get("authorization") || "", "Bearer " + secret)
   )
     return failure(401);
-  if (!available("github") && !available("clickup"))
-    return Response.json({ synced: 0 });
+  if (!available()) return Response.json({ synced: 0 });
   const started = Date.now();
   const { data, error } = await admin()
     .from("connections")
@@ -19,7 +18,7 @@ export async function GET(req: Request) {
     .order("synced_at", { nullsFirst: true })
     .limit(100);
   if (error) return failure();
-  const queue = data.filter((c) => available(c.source));
+  const queue = [...data];
   let synced = 0;
   await Promise.all(
     Array.from({ length: 4 }, async () => {

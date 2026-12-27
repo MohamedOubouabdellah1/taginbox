@@ -1,7 +1,11 @@
 import { createHmac } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { collect as fromGithub, handles } from "../lib/connectors/github";
-import { assignments, collect as fromClickup } from "../lib/connectors/clickup";
+import {
+  assignments,
+  authorization,
+  collect as fromClickup,
+} from "../lib/connectors/clickup";
 import { excerpt } from "../lib/connectors/types";
 import { seal, signed, unseal } from "../lib/secrets";
 const at = "2026-12-20T10:00:00Z";
@@ -137,6 +141,10 @@ it("names who assigned a ClickUp task and marks the catch-up's copy as handled",
   expect(assignments("7", "abc", payload(7)).every((e) => e.ignored)).toBe(
     true,
   );
+});
+it("sends personal ClickUp tokens bare and OAuth tokens as Bearer", () => {
+  expect(authorization("pk_1_AB")).toBe("pk_1_AB");
+  expect(authorization("123_ab")).toBe("Bearer 123_ab");
 });
 it("shortens and cleans the context", () => {
   expect(excerpt("## Hi\n[doc](https://x) **now** <br>")).toBe("Hi doc now");
