@@ -3,6 +3,7 @@ import { useEffect, useState, useRef } from "react";
 import { z } from "zod";
 import {
   apply,
+  blank,
   command,
   snapshot,
   settings,
@@ -17,7 +18,7 @@ import { LoaderCircle } from "lucide-react";
 const remote = snapshot.extend({
   user: z.object({ id: z.uuid(), email: z.string() }),
 });
-const localKey = "taginbox-preview-v1";
+const localKey = "taginbox-preview-v2";
 type Model = {
   tasks: Task[];
   prefs: Settings;
@@ -70,6 +71,18 @@ export default function Planner({
           return;
         }
         const data = remote.parse(await res.json());
+        if (!data.prefs) {
+          // Persist the browser zone before the first server-side sync.
+          const created = await fetch("/api/planner", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-owner": data.user.id,
+            },
+            body: JSON.stringify({ op: "settings", prefs: defaults }),
+          });
+          if (!created.ok) throw Error();
+        }
         update({ ...data, prefs: data.prefs || defaults });
       }
       time(Date.now());
@@ -77,11 +90,11 @@ export default function Planner({
     }
     load().catch(() => set("error"));
   }, [configured, demo]);
-  const owner = demo ? undefined : model?.user.id;
+
   async function reload() {
     const seen = sends.current;
     const res = await fetch("/api/planner", { cache: "no-store" });
-    if (!res.ok) return;
+    if (!res.ok) throw Error();
     const data = remote.parse(await res.json());
     // An edit made while this was loading is newer than what it returned.
     if (busy.current || seen !== sends.current) return;
@@ -92,22 +105,6 @@ export default function Planner({
     );
     time(Date.now());
   }
-  useEffect(() => {
-    if (!owner) return;
-    async function pull() {
-      if (document.hidden) return;
-      await fetch("/api/connections", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-owner": owner! },
-        body: JSON.stringify({ op: "sync" }),
-      });
-      await reload();
-    }
-    const attempt = () => void pull().catch(() => {});
-    attempt();
-    const id = setInterval(attempt, 60000);
-    return () => clearInterval(id);
-  }, [owner]);
   const lang = model?.prefs.lang ?? (fr ? "fr" : "en");
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -195,6 +192,33 @@ export default function Planner({
   return (
     <Workspace
       {...model}
+      demoAdd={(t) => {
+        if (!demo || model.tasks.some((x) => x.external_id === t.id)) return;
+        const task: Task = {
+          ...blank(model.prefs, Date.now()),
+          version: 1,
+          title: t.title,
+          due: t.due,
+          source: "clickup",
+          external_id: t.id,
+          origin: {
+            title: t.title,
+            due: t.due,
+            status: t.status,
+            place: t.sprint,
+            priority: "normal",
+            reason: "sprint",
+            closed: t.closed,
+            actor: null,
+            url: t.url,
+            summary: "",
+            taggedAt: new Date(t.updated).toISOString(),
+          },
+        };
+        const next = { tasks: [...model.tasks, task], prefs: model.prefs };
+        localStorage.setItem(localKey, JSON.stringify(next));
+        update({ ...model, ...next });
+      }}
       send={send}
       reload={reload}
       demo={demo}

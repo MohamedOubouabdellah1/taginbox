@@ -94,6 +94,16 @@ test("mock Supabase PKCE, server-only provider token, authenticated writes and l
         })
       ).status(),
     ).toBe(403);
+    for (const headers of [
+      { origin: site, "x-owner": crypto.randomUUID() },
+      { origin: "http://localhost:9999", "x-owner": user.id },
+    ]) {
+      const response = await page.request.post(site + "/api/sprints", {
+        headers,
+        data: { prefs: {} },
+      });
+      expect(response.status()).toBe(headers.origin === site ? 401 : 403);
+    }
     await page.keyboard.press("n");
     await page.getByLabel("Title").fill("New note");
     await page

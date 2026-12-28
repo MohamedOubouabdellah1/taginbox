@@ -44,7 +44,7 @@ beforeAll(async () => {
  create table auth.users(id uuid primary key);
  create function auth.uid() returns uuid language sql stable as $$select current_setting('request.jwt.claim.sub')::uuid$$;
  insert into auth.users values ('${a}'),('${b}');`);
-  for (const file of ["0001_planner", "0002_connections"])
+  for (const file of ["0001_planner", "0002_connections", "0003_inbox"])
     await db.exec(readFileSync(`supabase/migrations/${file}.sql`, "utf8"));
 }, 30000);
 afterAll(() => db.close());
@@ -116,4 +116,35 @@ it("keeps users apart and hides connections and the ingest function from them", 
   await expect(db.query("delete from public.tags")).rejects.toThrow(
     /permission denied/,
   );
+});
+it("isolates sprint preferences and accepts the new review reasons", async () => {
+  for (const kind of ["approved", "feedback", "changes"])
+    expect(await ingest([tag(kind, "2026-12-26T00:00:00Z", { kind })])).toBe(
+      true,
+    );
+  await db.exec(`reset role; set role authenticated; set request.jwt.claim.sub='${a}';
+ insert into profiles(lang,theme,zone,first,inbox) values ('en','dark','UTC',1,'{"lists":["sample"]}');
+ set request.jwt.claim.sub='${b}'`);
+  expect((await db.query("select inbox from profiles")).rows).toEqual([]);
+  expect(
+    (await db.query("update profiles set inbox=null returning *")).rows,
+  ).toEqual([]);
+});
+
+it("keeps the latest review when backfill discovers older feedback", async () => {
+  await ingest(
+    [tag("new", "2026-12-26T10:00:00Z", { kind: "approved" })],
+    {},
+    a,
+    "demo/maps#8",
+  );
+  await ingest(
+    [tag("old", "2026-12-20T10:00:00Z", { kind: "changes" })],
+    {},
+    a,
+    "demo/maps#8",
+  );
+  expect(
+    (await todos()).find((t) => t.external_id === "demo/maps#8").origin.reason,
+  ).toBe("approved");
 });

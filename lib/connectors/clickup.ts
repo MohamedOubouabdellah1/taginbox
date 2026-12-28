@@ -45,7 +45,7 @@ const call = (access: string, path: string, init: RequestInit = {}) =>
       "Content-Type": "application/json",
     },
   });
-const get = async (access: string, path: string) =>
+export const get = async (access: string, path: string) =>
   (await call(access, path)).json();
 export function collect(
   me: { id: string; login: string },

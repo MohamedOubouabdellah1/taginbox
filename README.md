@@ -1,6 +1,14 @@
 # TagInbox
 
-A bilingual personal planner built with the Next.js App Router, strict TypeScript, Tailwind, Radix Dialog and Supabase. It turns GitHub and ClickUp tags into tasks, next to the ones you add yourself. GitHub **sign-in** is separate from the GitHub **connection** that reads tags. The connections are optional: without their settings, the app is a manual planner.
+A bilingual GitHub and ClickUp inbox with a personal planner built with the Next.js App Router, strict TypeScript, Tailwind, Radix Dialog and Supabase. It turns GitHub and ClickUp tags into tasks, next to the ones you add yourself. GitHub **sign-in** is separate from the GitHub **connection** that reads tags. The connections are optional: without their settings, the app is a manual planner.
+
+## Daily workflow
+
+- **Home** puts overdue work first, oldest first, followed by today and up to three further sprint picks. A source item appears once. Dates use the calendar in Settings. An unresolved GitHub request, mention, assignment or review before today is overdue. Approvals are informational. ClickUp uses due dates and unhandled tags. A task can be due today and already overdue because of an earlier tag. Completed and snoozed work never counts as late.
+- **GitHub** groups pending requests, feedback on your PRs (including approvals, changes and inline discussions without a mention), issues and remaining mentions. Follow the title to the source. The inbox uses one current card per issue or PR. Submitted requests, closed items and merged PRs leave the active feed. Existing planner entries remain available.
+- **ClickUp → Sprints** discovers lists with “sprint” in the list or folder name, ignoring case. It starts with the newest list, “ready for dev” and your assignments. Select multiple lists and statuses or switch to unassigned or everyone. The server pages through subtasks and closed statuses too. Use **Add to my tasks** to save an individual result. Changing sprint filters or switching list/card layout saves your preferences to your account.
+- **Refresh** (R) checks both sources and rereads the sprint selection. It skips the automatic cooldown but honors locks and API backoff. The header reports each source separately. Background tag sync continues every minute in a visible tab.
+- **My tasks** contains the original planner, including manual ordering, snoozing and labels. Use / to search the current inbox or planner.
 
 ## Local preview
 
@@ -11,7 +19,7 @@ npm ci
 TAGINBOX_DEMO=true npm run dev -- --hostname 127.0.0.1
 ```
 
-Open [the preview](http://127.0.0.1:3000). It works only on localhost or 127.0.0.1 with both Supabase variables unset. The preview uses fictional tasks and stores changes in localStorage under `taginbox-preview-v1`. Clear that key to reset. It has no authentication, server persistence or account isolation. Do not enter confidential data. Leave preview disabled on any deployment.
+Open [the preview](http://127.0.0.1:3000). It works only on localhost or 127.0.0.1 with both Supabase variables unset. The preview uses fictional tasks and stores changes in localStorage under `taginbox-preview-v2`. Clear that key to reset. It has no authentication, server persistence or account isolation. Do not enter confidential data. Leave preview disabled on any deployment.
 
 ## Connect Supabase
 
@@ -36,9 +44,12 @@ Sign-in works only on the production address, not on preview deployments. Vercel
 
 Replace `YOUR-HOST` with the production hostname.
 
-1. Run [the second migration](supabase/migrations/0002_connections.sql) in the Supabase SQL Editor, after the first.
+1. Run [the second migration](supabase/migrations/0002_connections.sql) in the Supabase SQL Editor, after the first. Then run [0003_inbox.sql](supabase/migrations/0003_inbox.sql) before deploying the inbox. Existing installations through 0002 need only 0003. Keep the existing encryption key and server variables.
 2. Add these server variables, for Production only: `SUPABASE_SECRET_KEY` (Supabase, API Keys, Secret key), `TOKEN_ENCRYPTION_KEY` (`openssl rand -base64 32`) and `CRON_SECRET` (`openssl rand -hex 32`). Never prefix them with `NEXT_PUBLIC_`.
-3. **Personal tokens (quickest).** Nothing to register: after deploying, open **Connections** and paste a [ClickUp token](https://app.clickup.com/settings/apps) (`pk_…`) and a [classic GitHub token](https://github.com/settings/tokens/new?scopes=repo&description=TagInbox) with the `repo` scope. They cover every workspace and repository the account can open, and carry the account's write access, though TagInbox only reads. GitHub tokens have no webhooks: tags arrive with the next sync. Skip to step 6, or let users connect with a button instead:
+3. **Personal tokens.** Open **Connections** and use the token links. Paste each value only into its password field, then choose **Check and connect**. Verify the login and sync time. If access expires, use **Reconnect**.
+   - Prefer a [fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new?name=TagInbox&issues=read&pull_requests=read). Choose one owner and the repositories to follow. Grant read-only **Issues** and **Pull requests**, with automatic read-only **Metadata**. If you need multiple owners or the organization blocks fine-grained access, the [classic repo token](https://github.com/settings/tokens/new?scopes=repo&description=TagInbox) also grants write access. TagInbox only reads GitHub data.
+   - Use a [ClickUp personal token](https://app.clickup.com/settings/apps) starting with `pk_`. ClickUp offers no read-only token. The only ClickUp writes are for TagInbox's own webhooks.
+   - Working tokens with sufficient access need no renewal. Revoke unused tokens at the provider. For personal tokens skip to step 6.
 4. **GitHub App (read-only).** [Register one](https://github.com/settings/apps/new) with callback `https://YOUR-HOST/api/connect/github/callback`, setup URL `https://YOUR-HOST/?connections=open`, webhook `https://YOUR-HOST/api/webhooks/github` and a webhook secret. Permissions: Issues and Pull requests, read-only. Events: Issues, Issue comment, Pull request, Pull request review, Pull request review comment. Make it public so that owners of other accounts can install it. Set `GITHUB_APP_SLUG` (the name in its URL), `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `GITHUB_WEBHOOK_SECRET`. The app sees only repositories whose owner installed it.
    - **Without the owner's installation:** register a classic [OAuth App](https://github.com/settings/applications/new) with the same callback instead, and leave `GITHUB_APP_SLUG` and `GITHUB_WEBHOOK_SECRET` empty. GitHub has no read-only scope for private repositories, so its `repo` scope also permits writing, though TagInbox only reads. There are no webhooks: tags arrive with the next sync.
 5. **ClickUp app.** As a workspace owner or admin, [create an app](https://app.clickup.com/settings/apps) with redirect URL `https://YOUR-HOST/api/connect/clickup/callback`. Set `CLICKUP_CLIENT_ID` and `CLICKUP_CLIENT_SECRET`. ClickUp has no read-only access; TagInbox writes only its own webhooks, which it creates by itself.
@@ -59,7 +70,7 @@ Behaviour and limits:
 
 - One task per issue or ClickUp task. A new tag updates it, and reopens it if it was done. A deleted task returns only with a new tag. Your own tags are ignored.
 - Your title, due date and priority edits last until that field changes at the source. Placement is always yours.
-- The first connection imports 14 days. ClickUp allows about 100 requests a minute, so each sync reads at most 60 ClickUp tasks and a busy workspace imports over several syncs.
+- Initial tag history starts 14 days before connection. Pending GitHub reviews are searched without an age cutoff. If the timeline lacks a request timestamp, the PR creation date is used. Existing GitHub connections replay discovery from the initial history window on upgrade. ClickUp allows about 100 requests a minute, so each tag sync checks comments on at most 60 ClickUp tasks and a busy workspace imports over several syncs.
 - GitHub team mentions are not detected. A ClickUp assignment found by the catch-up, not the webhook, does not say who made it.
 - Tokens are encrypted with AES-256-GCM in a table that browsers cannot read. Every item is read with the user's own token, so a tag never reveals something its owner cannot open. Disconnecting deletes the token and webhooks and keeps the tasks.
 

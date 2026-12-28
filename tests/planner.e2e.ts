@@ -3,6 +3,7 @@ test("preview, create, complete, undo, persist, snooze and delete", async ({
   page,
 }) => {
   await page.goto("/");
+  await page.getByRole("button", { name: /^My tasks/ }).click();
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
   await expect(page.locator("article")).toHaveCount(5);
@@ -18,6 +19,7 @@ test("preview, create, complete, undo, persist, snooze and delete", async ({
   await button("Complete Check invitation").click();
   await button("Undo").click();
   await page.reload();
+  await page.getByRole("button", { name: /^My tasks/ }).click();
   await button("Task actions Check invitation").click();
   await button("Move up").click();
   await expect(page.locator("article").nth(4)).toContainText(
@@ -41,6 +43,7 @@ test("manual placement, French dark mode, mobile navigation", async ({
   page,
 }) => {
   await page.goto("/");
+  await page.getByRole("button", { name: /^My tasks/ }).click();
   await page
     .getByRole("button", { name: "Task actions Review the onboarding flow" })
     .click();
@@ -52,6 +55,8 @@ test("manual placement, French dark mode, mobile navigation", async ({
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
+  await page.getByRole("button", { name: "Afficher le menu" }).click();
+  await page.locator("nav").getByText("Mes tâches", { exact: false }).click();
   await expect(page.locator("html")).toHaveClass("dark");
   await expect(page.locator("article")).toHaveCount(4);
   await page.screenshot({ path: "test-results/mobile.png" });
@@ -64,6 +69,7 @@ test("manual placement, French dark mode, mobile navigation", async ({
 });
 test("command palette, automatic placement and editing", async ({ page }) => {
   await page.goto("/");
+  await page.getByRole("button", { name: /^My tasks/ }).click();
   await expect(page.locator("article")).toHaveCount(5);
   await page.keyboard.press("Control+k");
   const dialog = page.getByRole("dialog");

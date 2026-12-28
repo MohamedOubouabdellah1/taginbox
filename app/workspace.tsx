@@ -1,7 +1,13 @@
+import { PlannerRow } from "./planner-row";
 import { useState, useEffect, useRef } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   Sun,
+  House,
+  GitPullRequest,
+  Layers,
+  ListChecks,
+  RefreshCw,
   CalendarDays,
   CalendarRange,
   CheckCheck,
@@ -14,10 +20,6 @@ import {
   Settings2,
   Settings as Gear,
   Check,
-  Ellipsis,
-  GripVertical,
-  Flag,
-  Calendar,
   CornerUpRight,
   CloudCheck,
   X,
@@ -32,7 +34,6 @@ import {
   AlarmClock,
   RotateCcw,
   Plug,
-  ExternalLink,
 } from "lucide-react";
 import {
   blank,
@@ -49,9 +50,11 @@ import {
   type Command,
   type Settings,
 } from "../lib/planner";
-import Scenery from "./scenery";
+import Inbox, { entries, homeRows, type Page } from "./inbox";
+import { useInbox } from "./use-inbox";
+import type { Ticket } from "../lib/inbox";
 import { Brand } from "./login";
-import Connections, { sourceNames } from "./connections";
+import Connections from "./connections";
 type Props = {
   tasks: Task[];
   prefs: Settings;
@@ -62,6 +65,7 @@ type Props = {
   error: boolean;
   demo: boolean;
   saved: number;
+  demoAdd: (t: Ticket) => void;
 };
 const icons = {
   today: Sun,
@@ -93,7 +97,9 @@ export default function Workspace({
   error,
   demo,
   saved,
+  demoAdd,
 }: Props) {
+  const [page, go] = useState<Page | "tasks">("home");
   const [view, select] = useState<Screen>("today");
   const [term, typeCommand] = useState("");
   const [query, search] = useState("");
@@ -144,11 +150,24 @@ export default function Workspace({
     filter: tr("Sort and filter", "Trier et filtrer"),
     connections: tr("Connections", "Connexions"),
   };
-  const reasons = {
-    mention: tr("Mentioned", "Mention"),
-    assignment: tr("Assigned", "Assignation"),
-    review: tr("Review requested", "Relecture demandée"),
+
+  const inbox = useInbox(user.id, p, reload, demoAdd, tr);
+  const feed = entries(tasks, inbox.board.tasks, p, now);
+  const screens = {
+    home: tr("Home", "Accueil"),
+    github: "GitHub",
+    clickup: "ClickUp",
+    tasks: tr("My tasks", "Mes tâches"),
   };
+  const title = page === "tasks" ? names[view] : screens[page];
+  const refresh = tr("Refresh", "Actualiser");
+  function switchPage(v: typeof page) {
+    go(v);
+    drawer(false);
+    search("");
+    highlight("");
+    if (v === "tasks") select("today");
+  }
   const today = day(p.zone, now);
   const fmt = (
     date: string,
@@ -202,10 +221,11 @@ export default function Workspace({
   );
   const add = tr("Add task", "Ajouter une tâche");
   const saveText = tr("Save", "Enregistrer");
-  const canOrder = sort === "manual" && view !== "done";
+  const canOrder = page === "tasks" && sort === "manual" && view !== "done";
   const current = list.find((t) => t.id === focus) || list[0];
-  const isTag = tags.some((t) => t === view);
+  const isTag = page === "tasks" && tags.some((t) => t === view);
   function navigate(v: Screen) {
+    go("tasks");
     select(v);
     search("");
     limit("");
@@ -213,6 +233,7 @@ export default function Workspace({
     drawer(false);
   }
   function open(mode: Popup, t?: Task) {
+    drawer(false);
     offer(undefined);
     edit(t);
     warn(false);
@@ -287,7 +308,8 @@ export default function Workspace({
   }, [undo]);
   useEffect(() => {
     function keys(e: KeyboardEvent) {
-      if (modal || e.isComposing) return;
+      if (modal || e.isComposing || e.target instanceof HTMLSelectElement)
+        return;
       const k = e.key.toLowerCase();
       if (k === "escape") {
         drawer(false);
@@ -304,6 +326,10 @@ export default function Workspace({
       }
       if (k === "/" && !(e.target instanceof HTMLInputElement)) {
         e.preventDefault();
+        if (page !== "tasks") {
+          document.querySelector<HTMLInputElement>(".tools input")?.focus();
+          return;
+        }
         collapse(false);
         if (innerWidth < 801) drawer(true);
         setTimeout(() => searchRef.current?.focus(), 40);
@@ -318,7 +344,8 @@ export default function Workspace({
         return;
       if (k === "n") create();
       if (k === "?") open("keys");
-      if (!current) return;
+      if (k === "r" && !inbox.busy) void inbox.refresh();
+      if (!current || page !== "tasks") return;
       if (k === "j" || k === "k") {
         e.preventDefault();
         const i = list.findIndex((t) => t.id === focus);
@@ -350,161 +377,42 @@ export default function Workspace({
     return () => window.removeEventListener("keydown", keys);
   });
   function row(t: (typeof rows)[number], i: number) {
-    const isDone = !!t.completed;
-    const due =
-      t.due === today
-        ? names.today
-        : t.due === plus(today, -1)
-          ? tr("Yesterday", "Hier")
-          : t.due === plus(today, 1)
-            ? tr("Tomorrow", "Demain")
-            : t.due
-              ? fmt(t.due)
-              : "";
-    const movable = canOrder && !isDone;
     return (
-      <article
-        id={t.id}
+      <PlannerRow
         key={t.id}
-        className={
-          "task " +
-          (isDone ? "finished " : "") +
-          (focus === t.id ? "focused " : "") +
-          (drag === t.id ? "dragged" : "")
-        }
-        onDragOver={(e) => {
-          if (movable) e.preventDefault();
+        {...{
+          t,
+          p,
+          today,
+          canOrder,
+          focus,
+          drag,
+          dragging,
+          names,
+          tr,
+          fmt,
+          localTime,
+          toggle,
+          open,
         }}
-        onDrop={(e) => {
-          e.preventDefault();
+        action={actions.actions}
+        drop={() => {
           const source = list.find((x) => x.id === drag);
-          if (source && movable) reorder(source, i);
-          dragging("");
+          if (source) reorder(source, i);
         }}
-      >
-        {movable && (
-          <span
-            className="grip"
-            draggable
-            onDragStart={(e) => {
-              dragging(t.id);
-              e.dataTransfer.setData("text/plain", t.id);
-            }}
-            onDragEnd={() => dragging("")}
-          >
-            <GripVertical size={16} />
-          </span>
-        )}
-        <button
-          className="check"
-          aria-label={
-            (isDone ? tr("Reopen", "Rouvrir") : tr("Complete", "Terminer")) +
-            " " +
-            t.title
-          }
-          onClick={() => toggle(t)}
-        >
-          {isDone && <Check size={14} strokeWidth={3} />}
-        </button>
-        <button className="content" onClick={() => open("edit", t)}>
-          <strong>{t.title}</strong>
-          {t.origin?.summary && (
-            <span className="context">{t.origin.summary}</span>
-          )}
-          <span className="meta">
-            {t.source && t.origin && (
-              <>
-                <span className="badge origin">
-                  {sourceNames[t.source]} · {t.origin.place}
-                </span>
-                <span
-                  title={new Date(t.origin.taggedAt).toLocaleString(p.lang)}
-                >
-                  {reasons[t.origin.reason]}
-                  {t.origin.actor &&
-                    " " + tr("by", "par") + " " + t.origin.actor}
-                </span>
-                <span>
-                  {t.origin.closed
-                    ? tr("Closed at source", "Fermée à la source") +
-                      " · " +
-                      t.origin.status
-                    : t.origin.status}
-                </span>
-              </>
-            )}
-            {t.tag && (
-              <span className={"badge " + t.tag}>
-                <i />
-                {names[t.tag]}
-              </span>
-            )}
-            {t.view === "snoozed" ? (
-              <span>
-                <AlarmClock />
-                {fmt(day(p.zone, Date.parse(t.wake!)))} ·{" "}
-                {localTime(Date.parse(t.wake!))}
-              </span>
-            ) : (
-              t.due && (
-                <span className={!isDone && t.due < today ? "overdue" : ""}>
-                  <Calendar />
-                  {due}
-                </span>
-              )
-            )}
-            {t.carry && (
-              <span>
-                <CornerUpRight />
-                {tr("Carried over", "Reportée")}
-              </span>
-            )}
-            {!t.tag && !t.due && t.view !== "snoozed" && !t.carry && (
-              <span>{names[t.view]}</span>
-            )}
-          </span>
-        </button>
-        {t.source && t.origin && (
-          <a
-            className="icon"
-            href={t.origin.url}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={
-              tr("Open in", "Ouvrir dans") +
-              " " +
-              sourceNames[t.source] +
-              " " +
-              t.title
-            }
-          >
-            <ExternalLink size={17} />
-          </a>
-        )}
-        <button
-          className={"icon flag " + t.priority}
-          title={names[t.priority]}
-          aria-label={names[t.priority]}
-          onClick={() => open("edit", t)}
-        >
-          <Flag
-            size={17}
-            fill={t.priority === "normal" ? "none" : "currentColor"}
-          />
-        </button>
-        <button
-          className="icon"
-          aria-label={actions.actions + " " + t.title}
-          onClick={() => open("actions", t)}
-        >
-          <Ellipsis size={20} />
-        </button>
-      </article>
+      />
     );
   }
   const position = list.findIndex((t) => t.id === draft?.id);
   const commands = [
     { label: add, run: create },
+    ...(["home", "github", "clickup", "tasks"] as const).map((v) => ({
+      label: screens[v],
+      run: () => {
+        switchPage(v);
+        show("");
+      },
+    })),
     ...views.map((v) => ({
       label: names[v],
       run: () => {
@@ -558,6 +466,7 @@ export default function Workspace({
             value={query}
             placeholder={names.search}
             onChange={(e) => {
+              go("tasks");
               search(e.target.value);
               select(e.target.value ? "search" : "today");
               limit("");
@@ -581,44 +490,75 @@ export default function Workspace({
           </button>
         </label>
         <nav>
-          {views.map((v) => {
-            const Icon = icons[v];
+          {(["home", "github", "clickup", "tasks"] as const).map((v) => {
+            const Icon = {
+              home: House,
+              github: GitPullRequest,
+              clickup: Layers,
+              tasks: ListChecks,
+            }[v];
             return (
               <button
                 key={v}
-                className={view === v ? "active" : ""}
-                onClick={() => navigate(v)}
+                className={page === v ? "active" : ""}
+                onClick={() => switchPage(v)}
               >
                 <Icon />
-                {names[v]}
-                <small>{matches(v).length}</small>
+                {screens[v]}
+                <small>
+                  {v === "tasks"
+                    ? tasks.filter((t) => !t.completed).length
+                    : v === "home"
+                      ? homeRows(feed).filter((r) => r.today || r.late).length
+                      : feed.filter((r) => r.source === v).length}
+                </small>
               </button>
             );
           })}
         </nav>
-        <div className="rule" />
-        <h3>{tr("Labels", "Étiquettes")}</h3>
-        <nav>
-          {tags.map((tag) => (
-            <button
-              key={tag}
-              onClick={() => navigate(tag)}
-              className={view === tag ? "active" : ""}
-            >
-              <i className={tag} />
-              {names[tag]}
-              <small>{matches(tag).length}</small>
-            </button>
-          ))}
-        </nav>
+        {page === "tasks" && (
+          <>
+            <div className="rule" />
+            <nav>
+              {views.map((v) => {
+                const Icon = icons[v];
+                return (
+                  <button
+                    key={v}
+                    className={view === v ? "active" : ""}
+                    onClick={() => navigate(v)}
+                  >
+                    <Icon />
+                    {names[v]}
+                    <small>{matches(v).length}</small>
+                  </button>
+                );
+              })}
+            </nav>
+            <div className="rule" />
+            <h3>{tr("Labels", "Étiquettes")}</h3>
+            <nav>
+              {tags.map((tag) => (
+                <button
+                  key={tag}
+                  onClick={() => navigate(tag)}
+                  className={view === tag ? "active" : ""}
+                >
+                  <i className={tag} />
+                  {names[tag]}
+                  <small>{matches(tag).length}</small>
+                </button>
+              ))}
+            </nav>
+          </>
+        )}
         <div className="grow" />
         <nav>
-          {!demo && (
-            <button onClick={() => open("connections")}>
-              <Plug />
-              {actions.connections}
-            </button>
-          )}
+          <button onClick={() => open("connections")}>
+            <Plug />
+            {actions.connections}
+            <small>{inbox.count}/2</small>
+          </button>
           <button onClick={() => open("settings")}>
             <Gear />
             {actions.settings}
@@ -653,8 +593,17 @@ export default function Workspace({
             {tr("My workspace", "Mon espace")}
             <ChevronRight size={14} />
           </span>
-          <strong>{names[view]}</strong>
+          <strong>{title}</strong>
           <div className="grow" />
+          <button
+            className="soft"
+            onClick={inbox.refresh}
+            disabled={inbox.busy}
+            title={refresh + " (R)"}
+          >
+            <RefreshCw size={15} className={inbox.busy ? "animate-spin" : ""} />
+            {refresh}
+          </button>
           <span className="sync" title={localTime(saved)}>
             {demo ? <HardDrive size={16} /> : <CloudCheck size={17} />}{" "}
             {pending
@@ -673,67 +622,98 @@ export default function Workspace({
           </button>
         </header>
         <main className="board">
-          <section className="banner">
-            <Scenery />
-            <div>
-              <h1>{names[view]}</h1>
-              <p>
-                {fmt(today, { weekday: "long", month: "long", day: "numeric" })}
-              </p>
-            </div>
-          </section>
-          <div className="bar">
-            <h2>{tr("Tasks", "Tâches")}</h2>
-            <span className="count">{list.length}</span>
-            <div className="grow" />
-            <button
-              className={
-                "soft " + (filter || sort !== "manual" ? "marked" : "")
-              }
-              onClick={() => open("filter")}
-              aria-label={actions.filter}
-            >
-              <SlidersHorizontal size={16} />
-              <span>{tr("View", "Affichage")}</span>
-              <ChevronDown size={14} />
-            </button>
-            <button className="primary" onClick={create}>
-              <Plus size={18} />
-              {add}
-            </button>
+          <div role="status" className="result">
+            {inbox.busy
+              ? tr("Refreshing…", "Actualisation…")
+              : inbox.bad
+                ? tr("Request failed. Please retry.", "Échec. Réessayez.")
+                : inbox.summary}
+            {inbox.sprintError &&
+              !inbox.disconnected("clickup") &&
+              " · Sprints · " + inbox.sprintError}
           </div>
-          <div className="stack">{list.map(row)}</div>
-          {!list.length && (
-            <div className="empty">
-              <CheckCheck size={34} />
-              <h2>
-                {view === "search" || filter
-                  ? tr("No matching tasks", "Aucun résultat")
-                  : tr("No tasks here", "Aucune tâche ici")}
-              </h2>
-              {filter ? (
-                <button className="soft" onClick={() => limit("")}>
-                  {tr("Clear filter", "Effacer le filtre")}
+          <div className="heading">
+            <h1>{title}</h1>
+            <span>
+              {fmt(today, { weekday: "long", month: "long", day: "numeric" })}
+            </span>
+          </div>
+          {page !== "tasks" ? (
+            <fieldset disabled={pending} className="min-w-0">
+              <Inbox
+                key={page}
+                page={page}
+                state={inbox}
+                rows={feed}
+                p={p}
+                tasks={tasks}
+                complete={toggle}
+                edit={(t) => open("actions", t)}
+                connect={() => open("connections")}
+                tr={tr}
+                save={(inbox) =>
+                  void send({ op: "settings", prefs: { ...p, inbox } })
+                }
+              />
+            </fieldset>
+          ) : (
+            <>
+              <div className="bar">
+                <h2>{tr("Tasks", "Tâches")}</h2>
+                <span className="count">{list.length}</span>
+                <div className="grow" />
+                <button
+                  className={
+                    "soft " + (filter || sort !== "manual" ? "marked" : "")
+                  }
+                  onClick={() => open("filter")}
+                  aria-label={actions.filter}
+                >
+                  <SlidersHorizontal size={16} />
+                  <span>{tr("View", "Affichage")}</span>
+                  <ChevronDown size={14} />
                 </button>
-              ) : (
-                <button className="soft" onClick={create}>
+                <button className="primary" onClick={create}>
+                  <Plus size={18} />
                   {add}
                 </button>
+              </div>
+              <div className="stack">{list.map(row)}</div>
+              {!list.length && (
+                <div className="empty">
+                  <CheckCheck size={34} />
+                  <h2>
+                    {view === "search" || filter
+                      ? tr("No matching tasks", "Aucun résultat")
+                      : tr("No tasks here", "Aucune tâche ici")}
+                  </h2>
+                  {filter ? (
+                    <button className="soft" onClick={() => limit("")}>
+                      {tr("Clear filter", "Effacer le filtre")}
+                    </button>
+                  ) : (
+                    <button className="soft" onClick={create}>
+                      {add}
+                    </button>
+                  )}
+                </div>
               )}
-            </div>
-          )}
-          {view === "today" && completed.length > 0 && (
-            <>
-              <button
-                className="disclose"
-                aria-expanded={finished}
-                onClick={() => expand(!finished)}
-              >
-                {finished ? <ChevronDown /> : <ChevronRight />}
-                {tr("Completed today", "Terminées aujourd’hui")}{" "}
-                <span className="count">{completed.length}</span>
-              </button>
-              {finished && <div className="stack">{completed.map(row)}</div>}
+              {view === "today" && completed.length > 0 && (
+                <>
+                  <button
+                    className="disclose"
+                    aria-expanded={finished}
+                    onClick={() => expand(!finished)}
+                  >
+                    {finished ? <ChevronDown /> : <ChevronRight />}
+                    {tr("Completed today", "Terminées aujourd’hui")}{" "}
+                    <span className="count">{completed.length}</span>
+                  </button>
+                  {finished && (
+                    <div className="stack">{completed.map(row)}</div>
+                  )}
+                </>
+              )}
             </>
           )}
         </main>
@@ -1150,7 +1130,7 @@ export default function Workspace({
                 notice={notice}
                 tr={tr}
                 time={localTime}
-                onSynced={reload}
+                onSynced={inbox.refresh}
               />
             )}
             {modal === "commands" && (
@@ -1186,6 +1166,7 @@ export default function Workspace({
                 {[
                   ["Ctrl / ⌘ K", actions.commands],
                   ["N", add],
+                  ["R", refresh],
                   ["/", names.search],
                   ["J / K", tr("Next / previous", "Suivante / précédente")],
                   ["Enter", actions.edit],

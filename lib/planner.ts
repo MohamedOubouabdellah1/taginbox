@@ -5,7 +5,15 @@ export const views = [...lanes, "done", "snoozed"] as const;
 export type View = (typeof views)[number];
 export const priorities = ["normal", "low", "high", "urgent"] as const;
 export const tags = ["work", "personal", "design", "learning"] as const;
+export const selection = z.object({
+  lists: z.array(z.string().regex(/^[\w-]+$/)).optional(),
+  statuses: z.array(z.string()).default(["ready for dev"]),
+  who: z.enum(["mine", "free", "all"]).default("mine"),
+  cards: z.boolean().default(false),
+});
+export type Selection = z.infer<typeof selection>;
 export const settings = z.object({
+  inbox: selection.nullish().catch(null),
   lang: z.enum(["en", "fr"]),
   theme: z.enum(["light", "dark", "system"]),
   zone: z
@@ -52,13 +60,25 @@ export const provenance = z.object({
   place: z.string(),
   status: z.string(),
   closed: z.boolean(),
-  reason: z.enum(["mention", "assignment", "review"]),
+  pr: z.boolean().optional(),
+  pending: z.boolean().optional(),
+  diff: z.string().optional(),
+  reason: z.enum([
+    "mention",
+    "assignment",
+    "review",
+    "approved",
+    "changes",
+    "feedback",
+    "sprint",
+  ]),
   actor: z.string().nullable(),
   url: z.string().startsWith("https://"),
   summary: z.string(),
   taggedAt: z.iso.datetime({ offset: true }),
 });
 export const stored = item.extend({
+  external_id: z.string().nullable().optional(),
   source: z.enum(["github", "clickup"]).nullable().default(null),
   origin: provenance.nullable().default(null).catch(null),
 });
@@ -146,6 +166,7 @@ export function apply(tasks: Task[], c: Command) {
     return [
       ...tasks.filter((t) => t.id !== c.task.id),
       {
+        external_id: known?.external_id,
         source: known?.source ?? null,
         origin: known?.origin ?? null,
         ...c.task,
