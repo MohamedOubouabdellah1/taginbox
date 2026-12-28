@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
-import { ExternalLink, RotateCcw } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 const reply = z.object({
   sources: z.array(
     z.object({
@@ -18,7 +18,7 @@ const reply = z.object({
 export const sourceNames = { github: "GitHub", clickup: "ClickUp" };
 const tokenPages = {
   github:
-    "https://github.com/settings/tokens/new?scopes=repo&description=TagInbox",
+    "https://github.com/settings/personal-access-tokens/new?name=TagInbox&issues=read&pull_requests=read",
   clickup: "https://app.clickup.com/settings/apps",
 };
 export default function Connections({
@@ -43,6 +43,21 @@ export default function Connections({
     set(reply.parse(await res.json()));
   }
   useEffect(() => {
+    if (owner === "local") {
+      set({
+        install: null,
+        sources: (["github", "clickup"] as const).map((source) => ({
+          source,
+          available: true,
+          oauth: false,
+          login: "alex-demo",
+          expired: false,
+          syncing: false,
+          syncedAt: new Date().toISOString(),
+        })),
+      });
+      return;
+    }
     const attempt = () => load().catch(() => mark("error"));
     attempt();
     const id = setInterval(attempt, 5000);
@@ -62,7 +77,8 @@ export default function Connections({
         .parse(await res.json());
       if (url) return location.assign(url);
       confirm("");
-      await Promise.all([load(), onSynced()]);
+      await load();
+      void onSynced();
       mark("");
     } catch {
       mark("error");
@@ -105,7 +121,8 @@ export default function Connections({
                         "Access expired. Reconnect to keep receiving tags.",
                         "Accès expiré. Reconnectez-vous pour recevoir vos mentions.",
                       )
-                    : s.login +
+                    : tr("Connected as ", "Connecté en tant que ") +
+                      s.login +
                       " · " +
                       (s.syncing
                         ? tr("syncing…", "synchronisation…")
@@ -129,7 +146,7 @@ export default function Connections({
                 : tr("Connect", "Connecter")}
             </button>
           )}
-          {s.available && s.login && (
+          {owner !== "local" && s.available && s.login && (
             <button
               className={"soft " + (leaving === s.source ? "danger" : "")}
               disabled={busy}
@@ -161,7 +178,7 @@ export default function Connections({
                   name="token"
                   required
                   autoComplete="off"
-                  placeholder={s.source === "clickup" ? "pk_…" : "ghp_…"}
+                  placeholder={s.source === "clickup" ? "pk_…" : "github_pat_…"}
                 />
               </label>
               <a href={tokenPages[s.source]} target="_blank" rel="noreferrer">
@@ -170,13 +187,37 @@ export default function Connections({
                   sourceNames[s.source]}
               </a>
               <small>
+                {s.source === "github" ? (
+                  <>
+                    {tr(
+                      "Recommended · Fine-grained, one owner. Select repositories. Read-only permissions for Issues, Pull requests and Metadata (automatic). If your organization blocks it or you need multiple owners, the classic repo scope also grants write access.",
+                      "Recommandé · Jeton fin pour un seul propriétaire. Sélectionnez les dépôts. Lecture seule pour Issues, Pull requests et Metadata (automatique). Si votre organisation le bloque ou pour plusieurs propriétaires, le jeton classique repo autorise aussi l’écriture.",
+                    )}
+                    <a
+                      href="https://github.com/settings/tokens/new?scopes=repo&description=TagInbox"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {tr("Classic token", "Jeton classique")}
+                    </a>
+                  </>
+                ) : (
+                  tr(
+                    "Use a personal pk_ token. ClickUp has no read-only token.",
+                    "Utilisez un jeton personnel pk_. ClickUp ne propose pas de jeton en lecture seule.",
+                  )
+                )}
                 {tr(
-                  "It gives the same access as your account, is stored encrypted and is only used to read your tags. After disconnecting, delete it there too.",
-                  "Il donne le même accès que votre compte, est stocké chiffré et sert uniquement à lire vos mentions. Après déconnexion, supprimez-le aussi là-bas.",
+                  "Encrypted on the server. TagInbox only reads data and manages its ClickUp webhooks.",
+                  "Chiffré sur le serveur. TagInbox lit les données et gère uniquement ses webhooks ClickUp.",
                 )}
               </small>
               <button className="primary" disabled={busy}>
-                {tr("Connect with token", "Connecter avec le jeton")}
+                {busy
+                  ? "…"
+                  : s.expired
+                    ? tr("Reconnect", "Reconnecter")
+                    : tr("Check and connect", "Vérifier et connecter")}
               </button>
             </form>
           )}
@@ -199,16 +240,6 @@ export default function Connections({
             "Échec. Vérifiez le jeton et réessayez.",
           )}
         </p>
-      )}
-      {data?.sources.some((s) => s.login && !s.expired) && (
-        <button
-          className="soft"
-          disabled={busy}
-          onClick={() => act({ op: "sync" })}
-        >
-          <RotateCcw size={15} />
-          {busy ? "…" : tr("Sync now", "Synchroniser")}
-        </button>
       )}
     </div>
   );

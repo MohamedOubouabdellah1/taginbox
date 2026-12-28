@@ -1,3 +1,4 @@
+import { refresh } from "../../../lib/refresh";
 import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { after } from "next/server";
@@ -16,6 +17,7 @@ import {
   connect,
   connectors,
   sync,
+  runSync,
   type Connection,
 } from "../../../lib/sync";
 export const maxDuration = 300;
@@ -32,7 +34,7 @@ const action = z.discriminatedUnion("op", [
       .regex(/^(pk_|ghp_|github_pat_)\w+$/),
   }),
   z.object({ op: z.literal("disconnect"), source }),
-  z.object({ op: z.literal("sync") }),
+  z.object({ op: z.literal("sync"), force: z.boolean().optional() }),
 ]);
 export async function GET() {
   try {
@@ -97,7 +99,8 @@ export async function POST(req: Request) {
         ),
       });
     }
-    if (!available()) return Response.json({ ok: true });
+    if (!available())
+      return a.op === "sync" ? Response.json({ results: [] }) : failure();
     if (a.op === "token") {
       if (a.token.startsWith("pk_") !== (a.source === "clickup"))
         return failure(400);
@@ -112,15 +115,12 @@ export async function POST(req: Request) {
     if (a.op === "sync") {
       const { data, error } = await admin()
         .from("connections")
-        .select("id,source")
-        .eq("user_id", user.id)
-        .eq("status", "active")
-        .or(
-          `synced_at.is.null,synced_at.lt."${new Date(Date.now() - 50000).toISOString()}"`,
-        );
+        .select("id,source,status,synced_at,retry_at")
+        .eq("user_id", user.id);
       if (error) return failure();
-      const results = await Promise.all(data.map((c) => sync(c.id)));
-      return Response.json({ ok: true, changed: results.some(Boolean) });
+      return Response.json({
+        results: await refresh(data, !!a.force, runSync),
+      });
     }
     const { data } = await admin()
       .from("connections")

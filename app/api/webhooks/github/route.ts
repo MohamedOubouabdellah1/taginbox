@@ -24,6 +24,7 @@ export async function POST(req: Request) {
       return Response.json({ ok: true });
     const id = `${p.repository.full_name}#${subject.number}`;
     const people: User[] = [
+      p.pull_request?.user,
       ...(subject.assignees ?? []),
       ...(subject.requested_reviewers ?? []),
       p.assignee,

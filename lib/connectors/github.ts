@@ -26,12 +26,15 @@ type Issue = {
 };
 type Pull = {
   merged: boolean;
+  additions?: number;
+  deletions?: number;
   draft: boolean;
   requested_reviewers: User[];
 };
 type Entry = {
   id?: number;
   event?: string;
+  state?: string;
   body?: string | null;
   html_url?: string;
   created_at?: string;
@@ -78,19 +81,13 @@ async function token(body: Record<string, string>): Promise<Token> {
     expires: data.expires_in && Date.now() + data.expires_in * 1000,
   };
 }
-/** The first page and the last two: recent activity matters, and long threads stay affordable. */
-async function timeline(ctx: Context, path: string): Promise<Entry[]> {
-  const url = path + "/timeline?per_page=100&page=";
-  const first = await get(ctx, url + 1);
-  const last = Number(
-    first.headers.get("link")?.match(/[?&]page=(\d+)[^>]*>; rel="last"/)?.[1] ||
-      1,
-  );
-  const rest = [last - 1, last].filter((n) => n > 1);
-  const pages = await Promise.all(
-    rest.map(async (n) => (await get(ctx, url + n)).json()),
-  );
-  return [...(await first.json()), ...pages.flat()];
+async function pages(ctx: Context, path: string) {
+  const result: Entry[] = [];
+  for (let n = 1; ; n++) {
+    const response = await get(ctx, path + "&per_page=100&page=" + n);
+    result.push(...(await response.json()));
+    if (!response.headers.get("link")?.includes('rel="next"')) return result;
+  }
 }
 export function collect(
   login: string,
@@ -122,6 +119,7 @@ export function collect(
   };
   if (handles(issue.body).includes(me))
     add("body", "mention", issue.user, issue.created_at, "", issue.body);
+  const authored = pull && mine(issue.user);
   for (const e of entries) {
     if (
       e.event === "assigned" &&
@@ -149,7 +147,35 @@ export function collect(
         "",
         issue.body,
       );
+    else if (authored && e.event === "commented")
+      add(
+        "discussion-" + e.id,
+        "feedback",
+        e.user ?? e.actor,
+        e.created_at,
+        e.html_url,
+        e.body,
+      );
     else if (
+      authored &&
+      e.event === "reviewed" &&
+      e.state?.toLowerCase() !== "dismissed"
+    ) {
+      const state = e.state?.toLowerCase();
+      if (state === "approved" || state === "changes_requested" || e.body)
+        add(
+          "feedback-" + e.id,
+          state === "approved"
+            ? "approved"
+            : state === "changes_requested"
+              ? "changes"
+              : "feedback",
+          e.user ?? e.actor,
+          e.submitted_at ?? e.created_at,
+          e.html_url || issue.html_url + "#pullrequestreview-" + e.id,
+          e.body,
+        );
+    } else if (
       (e.event === "commented" || e.event === "reviewed") &&
       handles(e.body).includes(me)
     )
@@ -163,8 +189,15 @@ export function collect(
       );
   }
   for (const e of lines)
-    if (handles(e.body).includes(me))
-      add("line-" + e.id, "mention", e.user, e.created_at, e.html_url, e.body);
+    if (authored || handles(e.body).includes(me))
+      add(
+        (authored ? "inline-" : "line-") + e.id,
+        authored ? "feedback" : "mention",
+        e.user,
+        e.created_at,
+        e.html_url,
+        e.body,
+      );
   return events;
 }
 export const github: Connector = {
@@ -200,23 +233,35 @@ export const github: Connector = {
     for (const q of [
       `is:issue mentions:${me}`,
       `is:issue assignee:${me}`,
-      `is:pull-request mentions:${me}`,
-      `is:pull-request assignee:${me}`,
-      `is:pull-request review-requested:${me}`,
+      `is:pr mentions:${me}`,
+      `is:pr assignee:${me}`,
+      `is:pr author:${me}`,
+      `is:pr is:open review-requested:${me}`,
     ]) {
-      const query = new URLSearchParams({
-        q: `${q} updated:>=${after}`,
-        sort: "updated",
-        order: "asc",
-        per_page: String(page),
-      });
-      const data: { total_count: number; items: Issue[] } = await (
-        await get(ctx, "/search/issues?" + query)
-      ).json();
-      for (const i of data.items)
-        refs.add(i.repository_url.split("/repos/")[1] + "#" + i.number);
-      if (data.total_count > data.items.length && data.items.length)
-        cursor = Math.min(cursor, Date.parse(data.items.at(-1)!.updated_at));
+      const pending = q.includes("review-requested:");
+      for (let n = 1; ; n++) {
+        const query = new URLSearchParams({
+          q: pending ? q : q + " updated:>=" + after,
+          sort: "updated",
+          order: "asc",
+          per_page: String(page),
+          page: String(n),
+        });
+        const data: {
+          total_count: number;
+          items: Issue[];
+          incomplete_results: boolean;
+        } = await (await get(ctx, "/search/issues?" + query)).json();
+        if (data.incomplete_results) throw Error("Incomplete search");
+        for (const i of data.items)
+          refs.add(i.repository_url.split("/repos/")[1] + "#" + i.number);
+        if (n * page >= data.total_count || !data.items.length) break;
+        if (!pending) {
+          cursor = Math.min(cursor, Date.parse(data.items.at(-1)!.updated_at));
+          break;
+        }
+        if (n * page >= 1000) throw Error("Search limit");
+      }
     }
     return {
       refs: Array.from(refs, (id) => ({ id })),
@@ -233,28 +278,49 @@ export const github: Connector = {
       const review = `/repos/${repo}/pulls/${number}`;
       const since = ctx.since.toISOString();
       const [entries, pull, lines] = await Promise.all([
-        timeline(ctx, path),
+        pages(ctx, path + "/timeline?"),
         issue.pull_request
           ? get(ctx, review).then((r) => r.json() as Promise<Pull>)
           : null,
         issue.pull_request
-          ? get(ctx, `${review}/comments?per_page=100&since=${since}`).then(
-              (r) => r.json() as Promise<Entry[]>,
-            )
+          ? pages(ctx, review + "/comments?since=" + since)
           : [],
       ]);
       const place = issue.repository_url.split("/repos/")[1];
+      const events = collect(ctx.me.login, issue, pull, entries, lines);
+      const pending =
+        issue.state === "open" &&
+        !!pull?.requested_reviewers.some(
+          (u) => u?.login.toLowerCase() === ctx.me.login.toLowerCase(),
+        );
+      if (pending && !events.some((e) => e.kind === "review")) {
+        // Some timelines omit the request. Use the PR creation date as a conservative fallback.
+        events.push({
+          kind: "review",
+          key: "pending",
+          actor: issue.user?.login ?? null,
+          url: issue.html_url,
+          excerpt: excerpt(issue.body),
+          at: issue.created_at,
+        });
+      }
       return {
         externalId: place + "#" + issue.number,
         item: {
           title: issue.title,
+          pr: !!pull,
+          pending,
+          diff:
+            pull?.additions != null
+              ? "+" + pull.additions + " −" + pull.deletions
+              : undefined,
           priority: "normal",
           due: null,
           place,
           status: pull?.merged ? "merged" : pull?.draft ? "draft" : issue.state,
           closed: issue.state === "closed",
         },
-        events: collect(ctx.me.login, issue, pull, entries, lines),
+        events,
       };
     } catch (e) {
       if (unavailable(e)) return null;

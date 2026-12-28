@@ -3,7 +3,8 @@ export const sources = ["github", "clickup"] as const;
 export type Source = (typeof sources)[number];
 export type TagEvent = {
   key: string;
-  kind: "mention" | "assignment" | "review";
+  kind:
+    "mention" | "assignment" | "review" | "approved" | "changes" | "feedback";
   actor: string | null;
   url: string;
   excerpt: string;
@@ -17,6 +18,9 @@ export type SourceItem = {
   place: string;
   status: string;
   closed: boolean;
+  pr?: boolean;
+  pending?: boolean;
+  diff?: string;
 };
 export type Loaded = {
   externalId: string;
@@ -50,6 +54,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     public limited: boolean,
+    public retryAt = Date.now() + 60000,
   ) {
     super("Source API answered " + status);
   }
@@ -67,6 +72,11 @@ export async function request(url: string, init: RequestInit = {}) {
       (res.status === 403 &&
         (res.headers.get("x-ratelimit-remaining") === "0" ||
           res.headers.has("retry-after"))),
+    Math.max(
+      Date.now() + 1000,
+      Number(res.headers.get("x-ratelimit-reset")) * 1000,
+      Date.now() + 1000 * Number(res.headers.get("retry-after") || 60),
+    ),
   );
 }
 export const unavailable = (e: unknown) =>

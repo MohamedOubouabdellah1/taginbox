@@ -25,6 +25,8 @@ export type Connection = {
   hooks: Hook[];
   created_at: string;
   cursor: string | null;
+  inbox_backfilled: boolean;
+  retry_at: string | null;
 };
 /** Personal tokens need no registered app, so storing tokens safely is the only requirement. */
 export const available = () =>
@@ -44,6 +46,7 @@ export async function connect(userId: string, source: Source, token: Token) {
     login: account.login,
     token: seal(JSON.stringify(token)),
     status: "active",
+    inbox_backfilled: false,
   };
   if (old && old.account_id === account.id) {
     const { error } = await db().update(fields).eq("id", old.id);
@@ -92,7 +95,7 @@ async function access(c: Connection) {
     throw new ApiError(401, false);
   }
 }
-async function context(c: Connection): Promise<Context> {
+export async function context(c: Connection): Promise<Context> {
   const { data } = await admin()
     .from("profiles")
     .select("zone")
@@ -113,10 +116,15 @@ async function ingest(
   tracked?: Set<string>,
 ) {
   const loaded = await connectors[c.source].load(ctx, ref);
-  if (!loaded) return;
+  if (!loaded) {
+    if (tracked) return "unavailable";
+    return;
+  }
   const { externalId, item } = loaded;
   const events = [...extra, ...loaded.events]
-    .filter((e) => Date.parse(e.at) >= ctx.since.getTime())
+    .filter(
+      (e) => e.kind === "review" || Date.parse(e.at) >= ctx.since.getTime(),
+    )
     .map((e) => ({
       ...e,
       // Tags from before the connection on finished work are history, not something to do.
@@ -125,7 +133,7 @@ async function ingest(
         (item.closed && e.at < new Date(c.created_at).toISOString()),
     }));
   if (!events.length && tracked && !tracked.has(externalId)) return;
-  const { error } = await admin().rpc("ingest_tags", {
+  const { data, error } = await admin().rpc("ingest_tags", {
     p_user: c.user_id,
     p_source: c.source,
     p_external: externalId,
@@ -134,20 +142,28 @@ async function ingest(
     p_events: events,
   });
   if (error) throw Error("Could not store tags: " + error.code);
+  return data === true;
 }
-async function failed(c: Connection, e: unknown) {
-  if (e instanceof ApiError && e.status === 401)
+export async function failed(c: Connection, e: unknown) {
+  const state =
+    e instanceof ApiError
+      ? e.limited
+        ? "limited"
+        : e.status === 401
+          ? "expired"
+          : "failed"
+      : "failed";
+  if (e instanceof ApiError && state !== "failed")
     await admin()
       .from("connections")
-      .update({ status: "expired" })
+      .update(
+        e.limited
+          ? { retry_at: new Date(e.retryAt).toISOString() }
+          : { status: "expired" },
+      )
       .eq("id", c.id)
       .eq("token", c.token);
-  console.error(
-    "sync",
-    c.source,
-    c.id,
-    e instanceof Error ? e.message : "failed",
-  );
+  return state;
 }
 export async function receive(c: Connection, id: string, extra?: TagEvent[]) {
   try {
@@ -176,59 +192,94 @@ async function keepHooks(c: Connection, ctx: Context) {
         .eq("id", c.id);
   } catch (e) {
     if (e instanceof ApiError && (e.status === 401 || e.limited)) throw e;
-    console.error("webhook setup", c.id, e instanceof Error ? e.message : "");
+    console.error("webhook setup failed");
   }
 }
-/** Catches up on whatever webhooks missed. Returns false when it failed or another run holds it. */
 export async function sync(id: string) {
+  return (await runSync(id)).state === "ok";
+}
+export async function runSync(id: string): Promise<import("./refresh").Result> {
+  const stamp = new Date().toISOString();
   const stale = new Date(Date.now() - 360000).toISOString();
-  const { data } = await admin()
+  const { data, error } = await admin()
     .from("connections")
-    .update({ syncing_at: new Date().toISOString() })
+    .update({ syncing_at: stamp })
+    .or(`retry_at.is.null,retry_at.lte."${stamp}"`)
     .eq("id", id)
     .eq("status", "active")
     .or(`syncing_at.is.null,syncing_at.lt."${stale}"`)
     .select()
     .maybeSingle();
   const c = data as Connection | null;
-  if (!c) return false;
+  if (!c) return { state: error ? "failed" : "busy" };
+  let count = 0;
+  let unavailable = false;
   let done = {};
   try {
     const ctx = await context(c);
     await keepHooks(c, ctx);
     const { refs, cursor } = await connectors[c.source].discover(
       ctx,
-      c.cursor ? new Date(c.cursor) : ctx.since,
+      c.cursor && (c.source !== "github" || c.inbox_backfilled)
+        ? new Date(c.cursor)
+        : ctx.since,
     );
+    const ids = new Set(refs.map((r) => r.id));
     const tracked = new Set<string>();
     for (;;) {
       const { data: rows, error } = await admin()
         .from("todos")
-        .select("external_id")
+        .select("external_id,origin,completed")
         .eq("user_id", c.user_id)
         .eq("source", c.source)
         .order("id")
         .range(tracked.size, tracked.size + 499);
       if (error) throw Error("Could not read todos: " + error.code);
-      for (const r of rows) tracked.add(r.external_id);
+      for (const r of rows) {
+        tracked.add(r.external_id);
+        if (
+          c.source === "github" &&
+          !r.completed &&
+          !r.origin?.closed &&
+          !ids.has(r.external_id) &&
+          (r.origin?.pending ||
+            (r.origin?.reason === "review" && r.origin.pending !== false) ||
+            !c.inbox_backfilled)
+        )
+          refs.push({ id: r.external_id });
+      }
       if (rows.length < 500) break;
     }
-    for (let i = 0; i < refs.length; i += 5)
-      await Promise.all(
+    for (let i = 0; i < refs.length; i += 5) {
+      const results = await Promise.allSettled(
         refs.slice(i, i + 5).map((ref) => ingest(c, ctx, ref, [], tracked)),
       );
+      for (const r of results)
+        if (r.status === "rejected") throw r.reason;
+        else if (r.value === "unavailable") unavailable = true;
+        else if (r.value) count++;
+    }
+    const at = new Date().toISOString();
     done = {
       cursor: cursor.toISOString(),
-      synced_at: new Date().toISOString(),
+      synced_at: at,
+      inbox_backfilled: true,
     };
-    return true;
+    if (unavailable) {
+      done = { cursor: cursor.toISOString(), inbox_backfilled: true };
+      return { state: "partial", count };
+    }
+    return { state: "ok", count, at };
   } catch (e) {
-    await failed(c, e);
-    return false;
+    return { state: await failed(c, e) };
   } finally {
-    await admin()
+    const { error, data } = await admin()
       .from("connections")
       .update({ ...done, syncing_at: null })
-      .eq("id", c.id);
+      .eq("id", id)
+      .eq("syncing_at", stamp)
+      .select("id")
+      .maybeSingle();
+    if (error || !data) throw Error("Sync state unavailable");
   }
 }
